@@ -1,0 +1,86 @@
+version: "3.9"
+
+x-app-env: &app-env
+  POSTGRES_HOST: db
+  POSTGRES_PORT: "5432"
+  POSTGRES_USER: ${POSTGRES_USER:-earthquake}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+  POSTGRES_DB: ${POSTGRES_DB:-earthquake_monitor}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  ENVIRONMENT: ${ENVIRONMENT:-production}
+  AFAD_ENABLED: ${AFAD_ENABLED:-true}
+  AFAD_BASE_URL: ${AFAD_BASE_URL:-https://deprem.afad.gov.tr}
+  AFAD_EVENT_PATH: ${AFAD_EVENT_PATH:-/apiv2/event/filter}
+  AFAD_POLL_INTERVAL_SECONDS: ${AFAD_POLL_INTERVAL_SECONDS:-15}
+  AFAD_LOOKBACK_MINUTES: ${AFAD_LOOKBACK_MINUTES:-60}
+  USGS_ENABLED: ${USGS_ENABLED:-true}
+  USGS_BASE_URL: ${USGS_BASE_URL:-https://earthquake.usgs.gov}
+  USGS_EVENT_PATH: ${USGS_EVENT_PATH:-/fdsnws/event/1/query}
+  USGS_POLL_INTERVAL_SECONDS: ${USGS_POLL_INTERVAL_SECONDS:-60}
+  USGS_LOOKBACK_MINUTES: ${USGS_LOOKBACK_MINUTES:-60}
+  CORS_ORIGINS: ${CORS_ORIGINS:-*}
+  API_KEY: ${API_KEY:-}
+
+services:
+  db:
+    image: postgis/postgis:16-3.4
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-earthquake}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+      POSTGRES_DB: ${POSTGRES_DB:-earthquake_monitor}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-earthquake}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      # Ingestion runs in the dedicated `worker` service, not embedded here,
+      # so the API process stays lean and ingestion survives API restarts.
+      INGESTION_WORKER_ENABLED: "false"
+    entrypoint: ["/app/docker/entrypoint-api.sh"]
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      INGESTION_WORKER_ENABLED: "true"
+    entrypoint: ["/app/docker/entrypoint-worker.sh"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    volumes:
+      - ./docker/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./docker/nginx/certs:/etc/nginx/certs:ro
+    ports:
+      - "80:80"
+      - "443:443"
+    depends_on:
+      - api
+
+volumes:
+  pgdata:
+    driver: local
